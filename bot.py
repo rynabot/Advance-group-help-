@@ -4,7 +4,7 @@ import asyncio
 from aiohttp import web
 from motor.motor_asyncio import AsyncIOMotorClient
 from pyrogram import Client, filters
-from pyrogram.enums import ChatMemberStatus, ChatType
+from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import UserNotParticipant, ChatAdminRequired
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -14,7 +14,7 @@ API_HASH = os.environ.get("API_HASH")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 MONGO_URI = os.environ.get("MONGO_URI")
 ADMIN_ID = int(os.environ.get("ADMIN_ID"))
-CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "movies_4uz").lstrip("@")
+CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "movies4u_backup").lstrip("@")
 CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 
 app = Client("group_search_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
@@ -36,9 +36,7 @@ def extract_title_from_post(text: str) -> str:
             first_line = clean
             break
 
-    # Remove leading symbols like 🎬, ⦿, *, etc.
     first_line = re.sub(r'^[^\w\(\[]+', '', first_line).strip()
-    # Keep title + (year) if present, strip trailing tags
     year_match = re.search(r'^(.*?\b(?:19\d{2}|20\d{2})\)?)', first_line)
     if year_match:
         title = year_match.group(1).strip()
@@ -73,7 +71,6 @@ async def is_group_admin(client, chat_id: int, user_id: int) -> bool:
 # ==========================================
 @app.on_message(filters.private)
 async def private_admin_handler(client, message):
-    # Strictly ignore everyone except ADMIN_ID
     if not message.from_user or message.from_user.id != ADMIN_ID:
         return
 
@@ -89,7 +86,7 @@ async def private_admin_handler(client, message):
             f"📢 **Channel:** `@{CHANNEL_USERNAME}`\n"
             f"🔒 **Force-Sub:** `{fsub_status}`\n\n"
             f"**Admin Commands:**\n"
-            f"• `/index <last_post_id>` — Channel ke purane posts index karein (e.g. `/index 500`)\n"
+            f"• `/index <last_post_id>` — Channel ke purane posts index karein (e.g. `/index 1680`)\n"
             f"• `/fsub @channel` — Force-Sub ON karein\n"
             f"• `/fsub off` — Force-Sub OFF karein\n"
             f"• `/del <movie name>` — Database se movie hatayein\n"
@@ -123,7 +120,7 @@ async def private_admin_handler(client, message):
     if text.startswith("/index"):
         parts = text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip().isdigit():
-            return await message.reply_text("ℹ️ Channel ke last post ka number dein, jaise: `/index 250`")
+            return await message.reply_text("ℹ️ Channel ke last post ka number dein, jaise: `/index 1680`")
         last_id = int(parts[1].strip())
         status = await message.reply_text(f"⏳ **1 se {last_id} tak posts index ho rahe hain...**")
 
@@ -170,7 +167,7 @@ async def auto_index_channel_post(client, message):
 
 
 # ==========================================
-# 3. GROUP ANTI-LINK + BUTTON MOVIE SEARCH
+# 3. GROUP ANTI-LINK + CLEAN BUTTON MOVIE SEARCH
 # ==========================================
 @app.on_message(filters.group & ~filters.service)
 async def group_handler(client, message):
@@ -198,18 +195,15 @@ async def group_handler(client, message):
                 pass
         return
 
-    # --- B. MOVIE SEARCH (BUTTON RESULTS ONLY) ---
+    # --- B. MOVIE SEARCH ---
     query = raw_text.strip()
-    # Ignore very short messages (hi, ok) or slash commands
     if len(query) < 3 or query.startswith("/"):
         return
 
-    # Clean common filler words like "movie", "send", "please", "hindi"
     clean_query = re.sub(r'\b(movie|movies|full|send|please|pls|link|download|watch|hd|hindi|dubbed)\b', '', query, flags=re.IGNORECASE).strip()
     if len(clean_query) < 2:
         clean_query = query
 
-    # Search in MongoDB (All words must match in any order)
     words = [re.escape(w) for w in clean_query.split() if len(w) >= 2]
     if not words:
         return
@@ -217,11 +211,10 @@ async def group_handler(client, message):
     regex_filter = {"$and": [{"title": {"$regex": w, "$options": "i"}} for w in words]}
     results = await movies_col.find(regex_filter).sort("msg_id", -1).limit(8).to_list(length=8)
 
-    # Rule 5: Agar movie database me nahi hai toh group me koi reply nahi karna
     if not results:
         return
 
-    # Rule 6: Force Subscribe Check
+    # Force Subscribe Check
     fsub_ch = await get_fsub_channel()
     if fsub_ch and user_id != ADMIN_ID:
         try:
@@ -230,7 +223,7 @@ async def group_handler(client, message):
                 raise UserNotParticipant
         except UserNotParticipant:
             join_kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton(text="📢 Join Channel First", url=f"https://t.me/{fsub_ch}")]
+                [InlineKeyboardButton(text="📢 𝗝𝗼𝗶𝗻 𝗖𝗵𝗮𝗻𝗻𝗲𝗹 𝗙𝗶𝗿𝘀𝘁", url=f"https://t.me/{fsub_ch}")]
             ])
             warn = await message.reply_text(
                 f"👋 **{message.from_user.mention}**, movie link pane ke liye pehle hamara channel join karein aur phir se movie ka naam likhein!",
@@ -247,14 +240,27 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # Rule 4: Button Results (Movie Name with Year + 📁 Download / Watch 📺)
-    buttons = []
-    for item in results:
-        btn_label = f"{item['title']} • 📁 Download / Watch 📺"
-        buttons.append([InlineKeyboardButton(text=btn_label, url=item["url"])])
+    # Clean Result Display:
+    # Agar 1 result hai: Movie title text me + niche single bold button "📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿"
+    # Agar multiple results hain: Har movie ka number + title text me + har ek ke liye numbered bold button
+    if len(results) == 1:
+        item = results[0]
+        result_text = f"🎬 **{item['title']}**"
+        buttons = [
+            [InlineKeyboardButton(text="📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿", url=item["url"])]
+        ]
+    else:
+        lines = []
+        buttons = []
+        for idx, item in enumerate(results, start=1):
+            lines.append(f"**{idx}.** 🎬 **{item['title']}**")
+            buttons.append([
+                InlineKeyboardButton(text=f"📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿 ({idx})", url=item["url"])
+            ])
+        result_text = "\n".join(lines)
 
     await message.reply_text(
-        f"🎬 **Search Results for:** `{clean_query}`\n👇 **Click button to Open / Download:**",
+        result_text,
         reply_markup=InlineKeyboardMarkup(buttons)
     )
 
