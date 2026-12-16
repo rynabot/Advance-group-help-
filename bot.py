@@ -39,7 +39,6 @@ IGNORE_CHAT_WORDS = {
 def normalize_text(text: str) -> str:
     text = text.lower()
     text = re.sub(r'[^a-z0-9\s]', ' ', text)
-    # Separate letters and digits (e.g., kgf2 -> kgf 2)
     text = re.sub(r'([a-z])(\d)', r'\1 \2', text)
     text = re.sub(r'(\d)([a-z])', r'\1 \2', text)
     return re.sub(r'\s+', ' ', text).strip()
@@ -126,7 +125,7 @@ async def smart_search_movies(raw_query: str):
     if exact_matches:
         return exact_matches, clean_query, True
 
-    # 2. Fuzzy Spelling-Tolerant Fallback (e.g., Puspa -> Pushpa, Avngers -> Avengers)
+    # 2. Fuzzy Spelling-Tolerant Fallback
     all_docs = await movies_col.find({}, {"title": 1, "norm_title": 1, "url": 1, "msg_id": 1}).sort("msg_id", -1).limit(1500).to_list(length=1500)
     scored = []
     compact_q = norm_q.replace(" ", "")
@@ -137,12 +136,10 @@ async def smart_search_movies(raw_query: str):
             continue
         compact_t = nt.replace(" ", "")
 
-        # Direct substring match without spaces (e.g., "kgf2" in "kgf chapter 2")
         if compact_q in compact_t and len(compact_q) >= 3:
             scored.append((0.92, doc))
             continue
 
-        # Compare full title and individual words for spelling typos
         full_ratio = SequenceMatcher(None, norm_q, nt).ratio()
         t_words = nt.split()
         word_scores = []
@@ -297,7 +294,7 @@ async def edited_group_guard(client, message):
 
 
 # ==========================================
-# 4. GROUP ANTI-LINK + FUZZY BUTTON SEARCH + REQUEST ADMIN
+# 4. GROUP ANTI-LINK + CLEAN /START GUARD + SEARCH
 # ==========================================
 @app.on_message(filters.group & ~filters.service)
 async def group_handler(client, message):
@@ -307,6 +304,17 @@ async def group_handler(client, message):
     user_id = message.from_user.id
     raw_text = message.text or message.caption or ""
     if not raw_text:
+        return
+
+    query = raw_text.strip()
+
+    # Delete /start or /start@bot spam in group from non-admins
+    if query.startswith("/"):
+        if not await is_group_admin(client, message.chat.id, user_id):
+            try:
+                await message.delete()
+            except Exception:
+                pass
         return
 
     # --- A. ANTI-LINK / ANTI-@ / CHANNEL FORWARD GUARD ---
@@ -319,8 +327,7 @@ async def group_handler(client, message):
         return
 
     # --- B. MOVIE SEARCH ---
-    query = raw_text.strip()
-    if len(query) < 3 or query.startswith("/"):
+    if len(query) < 3:
         return
 
     results, clean_query, is_valid_query = await smart_search_movies(query)
@@ -349,14 +356,15 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # If No Results Found -> Show "Request To Admin" Button (like reference image)
+    # If No Results Found -> Show "Request To Admin" Button
     if not results:
         req_doc = await requests_col.insert_one({
             "chat_id": message.chat.id,
             "user_id": user_id,
             "user_name": message.from_user.first_name,
             "movie": clean_query[:60],
-            "status": "pending"
+            "status": "pending",
+            "bot_msg_id": None
         })
         req_id = str(req_doc.inserted_id)
         no_res_kb = InlineKeyboardMarkup([
@@ -366,11 +374,12 @@ async def group_handler(client, message):
             "⚠️ **No Results Found!**",
             reply_markup=no_res_kb
         )
+        await requests_col.update_one({"_id": req_doc.inserted_id}, {"$set": {"bot_msg_id": sent.id}})
         if await is_autodelete_enabled():
             asyncio.create_task(schedule_auto_delete([sent, message]))
         return
 
-    # Clean Button Results (All matching results on single page)
+    # Clean Button Results
     if len(results) == 1:
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
@@ -397,7 +406,7 @@ async def group_handler(client, message):
 
 
 # ==========================================
-# 5. CALLBACKS: REQUEST TO ADMIN & UPLOADED NOTIFY
+# 5. CALLBACKS: REQUEST TO ADMIN & DIRECT BUTTON NOTIFY
 # ==========================================
 @app.on_callback_query()
 async def callback_handler(client, callback_query):
@@ -423,7 +432,7 @@ async def callback_handler(client, callback_query):
         await requests_col.update_one({"_id": ObjectId(req_id)}, {"$set": {"status": "sent"}})
 
         admin_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="✅ Uploaded (Notify User)", callback_data=f"req_done:{req_id}")]
+            [InlineKeyboardButton(text="✅ Uploaded (Send Link to User)", callback_data=f"req_done:{req_id}")]
         ])
         await client.send_message(
             ADMIN_ID,
@@ -434,7 +443,7 @@ async def callback_handler(client, callback_query):
             reply_markup=admin_kb
         )
         await callback_query.message.edit_text(
-            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{doc['movie']}`\n⏳ Upload hone par aapko group me notify kar diya jayega."
+            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{doc['movie']}`\n⏳ Upload hone par aapko direct link mil jayega."
         )
         return await callback_query.answer("✅ Request Admin ko bhej di gayi!", show_alert=False)
 
@@ -450,18 +459,37 @@ async def callback_handler(client, callback_query):
         if not doc:
             return await callback_query.answer("⚠️ Request record nahi mila.", show_alert=True)
 
-        await callback_query.message.edit_text(
-            f"✅ **Completed & Notified!**\n🎬 **Movie:** `{doc['movie']}`"
-        )
-        try:
-            await client.send_message(
-                doc["chat_id"],
-                f"🎉 **Good News [{doc['user_name']}](tg://user?id={doc['user_id']})!**\n"
-                f"Aapki requested movie **`{doc['movie']}`** channel par upload ho gayi hai! Ab group me naam likh kar search karein."
+        # Auto-find the newly uploaded movie from DB so we attach the direct button!
+        matched_movies, _, _ = await smart_search_movies(doc["movie"])
+
+        if not matched_movies:
+            return await callback_query.answer(
+                "⚠️ Ye movie abhi channel/DB me nahi mili! Pehle channel me upload karein phir ye button dabayein.",
+                show_alert=True
             )
-        except Exception:
-            pass
-        return await callback_query.answer("✅ User ko group me notify kar diya gaya!", show_alert=False)
+
+        # Delete the old "Request Sent to Admin!" message from the group to keep chat clean
+        if doc.get("bot_msg_id"):
+            try:
+                await client.delete_messages(doc["chat_id"], doc["bot_msg_id"])
+            except Exception:
+                pass
+
+        top_movie = matched_movies[0]
+        notify_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(text="📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿", url=top_movie["url"])]
+        ])
+
+        await client.send_message(
+            doc["chat_id"],
+            f"🎉 **Uploaded for [{doc['user_name']}](tg://user?id={doc['user_id']})!**\n🎬 **{top_movie['title']}**",
+            reply_markup=notify_kb
+        )
+
+        await callback_query.message.edit_text(
+            f"✅ **Direct Link Sent in Group!**\n🎬 **Movie:** `{top_movie['title']}`"
+        )
+        return await callback_query.answer("✅ Direct download button group me bhej diya gaya!", show_alert=False)
 
 
 # ==========================================
