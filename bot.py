@@ -1,6 +1,7 @@
 import os
 import re
 import asyncio
+from difflib import SequenceMatcher
 from aiohttp import web
 from motor.motor_asyncio import AsyncIOMotorClient
 from pyrogram import Client, filters
@@ -24,6 +25,24 @@ mongo = AsyncIOMotorClient(MONGO_URI)
 db = mongo["movie_group_bot"]
 movies_col = db["movies"]
 settings_col = db["settings"]
+requests_col = db["requests"]
+
+AUTO_DELETE_SECONDS = 300  # 5 minutes when ON
+
+IGNORE_CHAT_WORDS = {
+    "hi", "hii", "hiii", "hello", "hey", "bro", "bhai", "ok", "okay", "okk",
+    "thanks", "thank you", "thx", "welcome", "good morning", "good night",
+    "gm", "gn", "kaise ho", "kya hal hai", "admin", "help", "yes", "no", "nice"
+}
+
+
+def normalize_text(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r'[^a-z0-9\s]', ' ', text)
+    # Separate letters and digits (e.g., kgf2 -> kgf 2)
+    text = re.sub(r'([a-z])(\d)', r'\1 \2', text)
+    text = re.sub(r'(\d)([a-z])', r'\1 \2', text)
+    return re.sub(r'\s+', ' ', text).strip()
 
 
 def extract_title_from_post(text: str) -> str:
@@ -56,6 +75,11 @@ async def get_fsub_channel():
     return doc.get("channel") if doc else None
 
 
+async def is_autodelete_enabled() -> bool:
+    doc = await settings_col.find_one({"_id": "autodelete"})
+    return bool(doc.get("enabled", False)) if doc else False
+
+
 async def is_group_admin(client, chat_id: int, user_id: int) -> bool:
     if user_id == ADMIN_ID:
         return True
@@ -64,6 +88,85 @@ async def is_group_admin(client, chat_id: int, user_id: int) -> bool:
         return member.status in (ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR)
     except Exception:
         return False
+
+
+def has_prohibited_link(message) -> bool:
+    raw_text = message.text or message.caption or ""
+    if re.search(r'(https?://|t\.me/|telegram\.me/|www\.|@[a-zA-Z0-9_]{4,})', raw_text, flags=re.IGNORECASE):
+        return True
+    entities = (message.entities or []) + (message.caption_entities or [])
+    if any(e.type.name in ("URL", "TEXT_LINK", "MENTION") for e in entities):
+        return True
+    if getattr(message, "forward_from_chat", None):
+        return True
+    return False
+
+
+async def smart_search_movies(raw_query: str):
+    clean_query = re.sub(
+        r'\b(movie|movies|full|send|please|pls|link|download|watch|hd|hindi|dubbed)\b',
+        '',
+        raw_query,
+        flags=re.IGNORECASE
+    ).strip()
+    if len(clean_query) < 2:
+        clean_query = raw_query.strip()
+
+    norm_q = normalize_text(clean_query)
+    if len(norm_q) < 2 or norm_q in IGNORE_CHAT_WORDS:
+        return [], clean_query, False
+
+    q_words = [w for w in norm_q.split() if len(w) >= 1]
+    if not q_words:
+        return [], clean_query, False
+
+    # 1. Fast Exact/All-Words Regex Match
+    regex_filter = {"$and": [{"norm_title": {"$regex": re.escape(w)}} for w in q_words]}
+    exact_matches = await movies_col.find(regex_filter).sort("msg_id", -1).limit(15).to_list(length=15)
+    if exact_matches:
+        return exact_matches, clean_query, True
+
+    # 2. Fuzzy Spelling-Tolerant Fallback (e.g., Puspa -> Pushpa, Avngers -> Avengers)
+    all_docs = await movies_col.find({}, {"title": 1, "norm_title": 1, "url": 1, "msg_id": 1}).sort("msg_id", -1).limit(1500).to_list(length=1500)
+    scored = []
+    compact_q = norm_q.replace(" ", "")
+
+    for doc in all_docs:
+        nt = doc.get("norm_title") or normalize_text(doc.get("title", ""))
+        if not nt:
+            continue
+        compact_t = nt.replace(" ", "")
+
+        # Direct substring match without spaces (e.g., "kgf2" in "kgf chapter 2")
+        if compact_q in compact_t and len(compact_q) >= 3:
+            scored.append((0.92, doc))
+            continue
+
+        # Compare full title and individual words for spelling typos
+        full_ratio = SequenceMatcher(None, norm_q, nt).ratio()
+        t_words = nt.split()
+        word_scores = []
+        for qw in q_words:
+            best_w = max((SequenceMatcher(None, qw, tw).ratio() for tw in t_words), default=0.0)
+            word_scores.append(best_w)
+        avg_word_ratio = sum(word_scores) / len(word_scores) if word_scores else 0.0
+
+        best_score = max(full_ratio, avg_word_ratio)
+        if best_score >= 0.72:
+            scored.append((best_score, doc))
+
+    scored.sort(key=lambda x: (-x[0], -x[1].get("msg_id", 0)))
+    fuzzy_matches = [item[1] for item in scored[:10]]
+    return fuzzy_matches, clean_query, True
+
+
+async def schedule_auto_delete(messages: list, delay: int = AUTO_DELETE_SECONDS):
+    await asyncio.sleep(delay)
+    for m in messages:
+        try:
+            await m.delete()
+        except Exception:
+            pass
 
 
 # ==========================================
@@ -80,15 +183,17 @@ async def private_admin_handler(client, message):
         total = await movies_col.count_documents({})
         fsub = await get_fsub_channel()
         fsub_status = f"@{fsub}" if fsub else "OFF"
+        autodel_status = "ON (5 min)" if await is_autodelete_enabled() else "OFF"
         return await message.reply_text(
             f"🔐 **Private Group Search Bot Ready!**\n\n"
             f"📊 **Indexed Movies:** `{total}`\n"
             f"📢 **Channel:** `@{CHANNEL_USERNAME}`\n"
-            f"🔒 **Force-Sub:** `{fsub_status}`\n\n"
+            f"🔒 **Force-Sub:** `{fsub_status}`\n"
+            f"🧹 **Auto-Delete Results:** `{autodel_status}`\n\n"
             f"**Admin Commands:**\n"
-            f"• `/index <last_post_id>` — Channel ke purane posts index karein (e.g. `/index 1680`)\n"
-            f"• `/fsub @channel` — Force-Sub ON karein\n"
-            f"• `/fsub off` — Force-Sub OFF karein\n"
+            f"• `/index <last_post_id>` — Purane posts index karein (e.g. `/index 1680`)\n"
+            f"• `/autodelete on` ya `/autodelete off` — Auto-delete toggle karein\n"
+            f"• `/fsub @channel` ya `/fsub off` — Force-Sub control karein\n"
             f"• `/del <movie name>` — Database se movie hatayein\n"
             f"• `/stats` — Total indexed posts dekhein"
         )
@@ -96,6 +201,16 @@ async def private_admin_handler(client, message):
     if text == "/stats":
         total = await movies_col.count_documents({})
         return await message.reply_text(f"📊 **Total Indexed Movies in DB:** `{total}`")
+
+    if text.startswith("/autodelete"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or parts[1].strip().lower() not in ("on", "off"):
+            return await message.reply_text("ℹ️ Use: `/autodelete on` ya `/autodelete off`")
+        state = parts[1].strip().lower() == "on"
+        await settings_col.update_one({"_id": "autodelete"}, {"$set": {"enabled": state}}, upsert=True)
+        return await message.reply_text(
+            f"✅ **Auto-Delete {'ON (5 minute)' if state else 'OFF'} kar diya gaya hai.**"
+        )
 
     if text.startswith("/fsub"):
         parts = text.split(maxsplit=1)
@@ -138,7 +253,7 @@ async def private_admin_handler(client, message):
                         post_url = f"https://t.me/{CHANNEL_USERNAME}/{msg.id}"
                         await movies_col.update_one(
                             {"msg_id": msg.id},
-                            {"$set": {"title": title, "url": post_url}},
+                            {"$set": {"title": title, "norm_title": normalize_text(title), "url": post_url}},
                             upsert=True
                         )
                         indexed += 1
@@ -161,13 +276,28 @@ async def auto_index_channel_post(client, message):
     post_url = f"https://t.me/{CHANNEL_USERNAME}/{message.id}"
     await movies_col.update_one(
         {"msg_id": message.id},
-        {"$set": {"title": title, "url": post_url}},
+        {"$set": {"title": title, "norm_title": normalize_text(title), "url": post_url}},
         upsert=True
     )
 
 
 # ==========================================
-# 3. GROUP ANTI-LINK + CLEAN BUTTON MOVIE SEARCH
+# 3. EDITED MESSAGE ANTI-LINK GUARD
+# ==========================================
+@app.on_edited_message(filters.group & ~filters.service)
+async def edited_group_guard(client, message):
+    if not message.from_user:
+        return
+    if has_prohibited_link(message):
+        if not await is_group_admin(client, message.chat.id, message.from_user.id):
+            try:
+                await message.delete()
+            except Exception:
+                pass
+
+
+# ==========================================
+# 4. GROUP ANTI-LINK + FUZZY BUTTON SEARCH + REQUEST ADMIN
 # ==========================================
 @app.on_message(filters.group & ~filters.service)
 async def group_handler(client, message):
@@ -180,14 +310,7 @@ async def group_handler(client, message):
         return
 
     # --- A. ANTI-LINK / ANTI-@ / CHANNEL FORWARD GUARD ---
-    has_link = bool(re.search(r'(https?://|t\.me/|telegram\.me/|www\.|@[a-zA-Z0-9_]{4,})', raw_text, flags=re.IGNORECASE))
-    has_entities = any(
-        e.type.name in ("URL", "TEXT_LINK", "MENTION")
-        for e in (message.entities or message.caption_entities or [])
-    )
-    is_forwarded_channel = bool(message.forward_from_chat)
-
-    if has_link or has_entities or is_forwarded_channel:
+    if has_prohibited_link(message):
         if not await is_group_admin(client, message.chat.id, user_id):
             try:
                 await message.delete()
@@ -200,18 +323,8 @@ async def group_handler(client, message):
     if len(query) < 3 or query.startswith("/"):
         return
 
-    clean_query = re.sub(r'\b(movie|movies|full|send|please|pls|link|download|watch|hd|hindi|dubbed)\b', '', query, flags=re.IGNORECASE).strip()
-    if len(clean_query) < 2:
-        clean_query = query
-
-    words = [re.escape(w) for w in clean_query.split() if len(w) >= 2]
-    if not words:
-        return
-
-    regex_filter = {"$and": [{"title": {"$regex": w, "$options": "i"}} for w in words]}
-    results = await movies_col.find(regex_filter).sort("msg_id", -1).limit(8).to_list(length=8)
-
-    if not results:
+    results, clean_query, is_valid_query = await smart_search_movies(query)
+    if not is_valid_query:
         return
 
     # Force Subscribe Check
@@ -229,20 +342,35 @@ async def group_handler(client, message):
                 f"👋 **{message.from_user.mention}**, movie link pane ke liye pehle hamara channel join karein aur phir se movie ka naam likhein!",
                 reply_markup=join_kb
             )
-            await asyncio.sleep(25)
-            try:
-                await warn.delete()
-            except Exception:
-                pass
+            asyncio.create_task(schedule_auto_delete([warn], delay=25))
             return
         except ChatAdminRequired:
             pass
         except Exception:
             pass
 
-    # Clean Result Display:
-    # Agar 1 result hai: Movie title text me + niche single bold button "📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿"
-    # Agar multiple results hain: Har movie ka number + title text me + har ek ke liye numbered bold button
+    # If No Results Found -> Show "Request To Admin" Button (like reference image)
+    if not results:
+        req_doc = await requests_col.insert_one({
+            "chat_id": message.chat.id,
+            "user_id": user_id,
+            "user_name": message.from_user.first_name,
+            "movie": clean_query[:60],
+            "status": "pending"
+        })
+        req_id = str(req_doc.inserted_id)
+        no_res_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(text="🎯 𝗥𝗲𝗾𝘂𝗲𝘀𝘁 𝗧𝗼 𝗔𝗱𝗺𝗶𝗻 🎯", callback_data=f"req_admin:{req_id}")]
+        ])
+        sent = await message.reply_text(
+            "⚠️ **No Results Found!**",
+            reply_markup=no_res_kb
+        )
+        if await is_autodelete_enabled():
+            asyncio.create_task(schedule_auto_delete([sent, message]))
+        return
+
+    # Clean Button Results (All matching results on single page)
     if len(results) == 1:
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
@@ -259,14 +387,85 @@ async def group_handler(client, message):
             ])
         result_text = "\n".join(lines)
 
-    await message.reply_text(
+    sent = await message.reply_text(
         result_text,
         reply_markup=InlineKeyboardMarkup(buttons)
     )
 
+    if await is_autodelete_enabled():
+        asyncio.create_task(schedule_auto_delete([sent, message]))
+
 
 # ==========================================
-# 4. RENDER HEALTH CHECK SERVER
+# 5. CALLBACKS: REQUEST TO ADMIN & UPLOADED NOTIFY
+# ==========================================
+@app.on_callback_query()
+async def callback_handler(client, callback_query):
+    data = callback_query.data or ""
+    from bson import ObjectId
+
+    if data.startswith("req_admin:"):
+        req_id = data.split(":", 1)[1]
+        try:
+            doc = await requests_col.find_one({"_id": ObjectId(req_id)})
+        except Exception:
+            doc = None
+
+        if not doc:
+            return await callback_query.answer("⚠️ Ye request expire ho gayi hai.", show_alert=True)
+
+        if callback_query.from_user.id != doc["user_id"] and callback_query.from_user.id != ADMIN_ID:
+            return await callback_query.answer("⚠️ Sirf jisne movie search ki hai wahi request bhej sakta hai.", show_alert=True)
+
+        if doc.get("status") == "sent":
+            return await callback_query.answer("✅ Request pehle hi Admin ko bhej di gayi hai!", show_alert=True)
+
+        await requests_col.update_one({"_id": ObjectId(req_id)}, {"$set": {"status": "sent"}})
+
+        admin_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(text="✅ Uploaded (Notify User)", callback_data=f"req_done:{req_id}")]
+        ])
+        await client.send_message(
+            ADMIN_ID,
+            f"📩 **New Movie Request!**\n\n"
+            f"🎬 **Movie:** `{doc['movie']}`\n"
+            f"👤 **User:** [{doc['user_name']}](tg://user?id={doc['user_id']})\n\n"
+            f"Channel me upload karne ke baad neeche button dabayein:",
+            reply_markup=admin_kb
+        )
+        await callback_query.message.edit_text(
+            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{doc['movie']}`\n⏳ Upload hone par aapko group me notify kar diya jayega."
+        )
+        return await callback_query.answer("✅ Request Admin ko bhej di gayi!", show_alert=False)
+
+    if data.startswith("req_done:"):
+        if callback_query.from_user.id != ADMIN_ID:
+            return
+        req_id = data.split(":", 1)[1]
+        try:
+            doc = await requests_col.find_one({"_id": ObjectId(req_id)})
+        except Exception:
+            doc = None
+
+        if not doc:
+            return await callback_query.answer("⚠️ Request record nahi mila.", show_alert=True)
+
+        await callback_query.message.edit_text(
+            f"✅ **Completed & Notified!**\n🎬 **Movie:** `{doc['movie']}`"
+        )
+        try:
+            await client.send_message(
+                doc["chat_id"],
+                f"🎉 **Good News [{doc['user_name']}](tg://user?id={doc['user_id']})!**\n"
+                f"Aapki requested movie **`{doc['movie']}`** channel par upload ho gayi hai! Ab group me naam likh kar search karein."
+            )
+        except Exception:
+            pass
+        return await callback_query.answer("✅ User ko group me notify kar diya gaya!", show_alert=False)
+
+
+# ==========================================
+# 6. RENDER HEALTH CHECK SERVER
 # ==========================================
 async def health_check(request):
     return web.Response(text="Group Movie Search Bot is Running!")
