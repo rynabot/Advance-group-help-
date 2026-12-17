@@ -6,7 +6,14 @@ from aiohttp import web
 from motor.motor_asyncio import AsyncIOMotorClient
 from pyrogram import Client, filters
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import UserNotParticipant, ChatAdminRequired
+from pyrogram.errors import (
+    UserNotParticipant,
+    ChatAdminRequired,
+    FloodWait,
+    InputUserDeactivated,
+    UserIsBlocked,
+    PeerIdInvalid,
+)
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 # Render Environment Variables
@@ -18,6 +25,10 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "movies4u_backup").lstrip("@")
 CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 
+# Admin Contact Bot / Username
+ADMIN_CONTACT_USERNAME = "admnsprt_bot"
+ADMIN_CONTACT_URL = f"https://t.me/{ADMIN_CONTACT_USERNAME}"
+
 app = Client("group_search_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 # MongoDB Setup
@@ -26,6 +37,8 @@ db = mongo["movie_group_bot"]
 movies_col = db["movies"]
 settings_col = db["settings"]
 requests_col = db["requests"]
+users_col = db["users"]
+groups_col = db["groups"]
 
 AUTO_DELETE_SECONDS = 300  # 5 minutes when ON
 
@@ -101,7 +114,54 @@ def has_prohibited_link(message) -> bool:
     return False
 
 
-async def smart_search_movies(raw_query: str):
+async def save_user(user_id: int, first_name: str = ""):
+    await users_col.update_one(
+        {"_id": user_id},
+        {"$set": {"first_name": first_name}},
+        upsert=True
+    )
+
+
+async def save_group(chat_id: int, title: str = ""):
+    await groups_col.update_one(
+        {"_id": chat_id},
+        {"$set": {"title": title}},
+        upsert=True
+    )
+
+
+async def filter_and_clean_alive_movies(client, candidates: list):
+    """Batch-check candidate msg_ids in the channel and auto-delete dead ones from MongoDB."""
+    if not candidates:
+        return []
+
+    msg_ids = [doc["msg_id"] for doc in candidates if "msg_id" in doc]
+    if not msg_ids:
+        return candidates
+
+    try:
+        msgs = await client.get_messages(CHANNEL_ID, msg_ids)
+        if not isinstance(msgs, list):
+            msgs = [msgs]
+    except Exception:
+        # Agar temporary API error ho toh valid results hide na karein
+        return candidates
+
+    alive_ids = set()
+    dead_ids = []
+    for mid, msg in zip(msg_ids, msgs):
+        if msg and not getattr(msg, "empty", False):
+            alive_ids.add(mid)
+        else:
+            dead_ids.append(mid)
+
+    if dead_ids:
+        await movies_col.delete_many({"msg_id": {"$in": dead_ids}})
+
+    return [doc for doc in candidates if doc.get("msg_id") in alive_ids]
+
+
+async def smart_search_movies(raw_query: str, client=None):
     clean_query = re.sub(
         r'\b(movie|movies|full|send|please|pls|link|download|watch|hd|hindi|dubbed)\b',
         '',
@@ -123,7 +183,10 @@ async def smart_search_movies(raw_query: str):
     regex_filter = {"$and": [{"norm_title": {"$regex": re.escape(w)}} for w in q_words]}
     exact_matches = await movies_col.find(regex_filter).sort("msg_id", -1).limit(15).to_list(length=15)
     if exact_matches:
-        return exact_matches, clean_query, True
+        if client is not None:
+            exact_matches = await filter_and_clean_alive_movies(client, exact_matches)
+        if exact_matches:
+            return exact_matches, clean_query, True
 
     # 2. Fuzzy Spelling-Tolerant Fallback
     all_docs = await movies_col.find({}, {"title": 1, "norm_title": 1, "url": 1, "msg_id": 1}).sort("msg_id", -1).limit(1500).to_list(length=1500)
@@ -154,6 +217,8 @@ async def smart_search_movies(raw_query: str):
 
     scored.sort(key=lambda x: (-x[0], -x[1].get("msg_id", 0)))
     fuzzy_matches = [item[1] for item in scored[:10]]
+    if client is not None and fuzzy_matches:
+        fuzzy_matches = await filter_and_clean_alive_movies(client, fuzzy_matches)
     return fuzzy_matches, clean_query, True
 
 
@@ -167,37 +232,143 @@ async def schedule_auto_delete(messages: list, delay: int = AUTO_DELETE_SECONDS)
 
 
 # ==========================================
-# 1. PRIVATE ADMIN CONTROL PANEL (Silent for others)
+# 1. PRIVATE HANDLER: ADMIN PANEL + USER WELCOME CARD
 # ==========================================
 @app.on_message(filters.private)
-async def private_admin_handler(client, message):
-    if not message.from_user or message.from_user.id != ADMIN_ID:
+async def private_handler(client, message):
+    if not message.from_user:
         return
 
+    user = message.from_user
     text = (message.text or "").strip()
 
+    # Save every user who interacts with bot in PM for broadcast
+    await save_user(user.id, user.first_name or "")
+
+    # Non-Admin User: Friendly "Big Bro" Welcome Card on /start
+    if user.id != ADMIN_ID:
+        if text.startswith("/start"):
+            contact_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(text="💬 𝗖𝗢𝗡𝗧𝗔𝗖𝗧 𝗔𝗗𝗠𝗜𝗡", url=ADMIN_CONTACT_URL)]
+            ])
+            await message.reply_text(
+                f"Hey **{user.first_name}**! 👋\n\n"
+                f"Movies don't work here in PM — just drop the movie name in our group and I'll hook you up fast! 🍿\n\n"
+                f"If you ever run into any issue with the channel, group, or a link, don't hesitate to reach out to the admin below. We've got your back, bro! 💪",
+                reply_markup=contact_kb
+            )
+        return
+
+    # --- ADMIN CONTROL PANEL ---
     if text == "/start":
-        total = await movies_col.count_documents({})
+        total_movies = await movies_col.count_documents({})
+        total_users = await users_col.count_documents({})
+        total_groups = await groups_col.count_documents({})
         fsub = await get_fsub_channel()
         fsub_status = f"@{fsub}" if fsub else "OFF"
         autodel_status = "ON (5 min)" if await is_autodelete_enabled() else "OFF"
         return await message.reply_text(
             f"🔐 **Private Group Search Bot Ready!**\n\n"
-            f"📊 **Indexed Movies:** `{total}`\n"
+            f"📊 **Indexed Movies:** `{total_movies}`\n"
+            f"👥 **PM Users:** `{total_users}`\n"
+            f"💬 **Groups:** `{total_groups}`\n"
             f"📢 **Channel:** `@{CHANNEL_USERNAME}`\n"
             f"🔒 **Force-Sub:** `{fsub_status}`\n"
             f"🧹 **Auto-Delete Results:** `{autodel_status}`\n\n"
             f"**Admin Commands:**\n"
+            f"• `/broadcast` (reply to msg) — Sabhi PM users ko broadcast\n"
+            f"• `/gbroadcast` (reply to msg) — Sabhi groups me broadcast\n"
             f"• `/index <last_post_id>` — Purane posts index karein (e.g. `/index 1680`)\n"
             f"• `/autodelete on` ya `/autodelete off` — Auto-delete toggle karein\n"
             f"• `/fsub @channel` ya `/fsub off` — Force-Sub control karein\n"
             f"• `/del <movie name>` — Database se movie hatayein\n"
-            f"• `/stats` — Total indexed posts dekhein"
+            f"• `/stats` — Total movies, users aur groups dekhein"
         )
 
     if text == "/stats":
-        total = await movies_col.count_documents({})
-        return await message.reply_text(f"📊 **Total Indexed Movies in DB:** `{total}`")
+        total_movies = await movies_col.count_documents({})
+        total_users = await users_col.count_documents({})
+        total_groups = await groups_col.count_documents({})
+        return await message.reply_text(
+            f"📊 **Bot Stats:**\n"
+            f"• Indexed Movies: `{total_movies}`\n"
+            f"• PM Users: `{total_users}`\n"
+            f"• Groups: `{total_groups}`"
+        )
+
+    # --- PM BROADCAST ---
+    if text == "/broadcast":
+        if not message.reply_to_message:
+            return await message.reply_text("ℹ️ Kisi message/photo/post ko **reply** karke `/broadcast` likhein.")
+        target = message.reply_to_message
+        all_users = await users_col.find({}, {"_id": 1}).to_list(length=None)
+        if not all_users:
+            return await message.reply_text("⚠️ Database me abhi koi PM user saved nahi hai.")
+
+        status = await message.reply_text(f"📢 **PM Broadcast shuru...** (`{len(all_users)}` users)")
+        sent, failed, removed = 0, 0, 0
+
+        for u in all_users:
+            uid = u["_id"]
+            if uid == ADMIN_ID:
+                continue
+            try:
+                await target.copy(uid)
+                sent += 1
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+                try:
+                    await target.copy(uid)
+                    sent += 1
+                except Exception:
+                    failed += 1
+            except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid):
+                await users_col.delete_one({"_id": uid})
+                removed += 1
+            except Exception:
+                failed += 1
+            await asyncio.sleep(0.05)
+
+        return await status.edit_text(
+            f"✅ **PM Broadcast Complete!**\n\n"
+            f"• Sent: `{sent}`\n"
+            f"• Failed: `{failed}`\n"
+            f"• Blocked/Cleaned: `{removed}`"
+        )
+
+    # --- GROUP BROADCAST ---
+    if text == "/gbroadcast":
+        if not message.reply_to_message:
+            return await message.reply_text("ℹ️ Kisi message/photo/post ko **reply** karke `/gbroadcast` likhein.")
+        target = message.reply_to_message
+        all_groups = await groups_col.find({}, {"_id": 1}).to_list(length=None)
+        if not all_groups:
+            return await message.reply_text("⚠️ Database me abhi koi group saved nahi hai.")
+
+        status = await message.reply_text(f"📢 **Group Broadcast shuru...** (`{len(all_groups)}` groups)")
+        sent, failed = 0, 0
+
+        for g in all_groups:
+            gid = g["_id"]
+            try:
+                await target.copy(gid)
+                sent += 1
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+                try:
+                    await target.copy(gid)
+                    sent += 1
+                except Exception:
+                    failed += 1
+            except Exception:
+                failed += 1
+            await asyncio.sleep(0.2)
+
+        return await status.edit_text(
+            f"✅ **Group Broadcast Complete!**\n\n"
+            f"• Sent: `{sent}`\n"
+            f"• Failed: `{failed}`"
+        )
 
     if text.startswith("/autodelete"):
         parts = text.split(maxsplit=1)
@@ -301,6 +472,9 @@ async def group_handler(client, message):
     if not message.from_user:
         return
 
+    # Save group ID for /gbroadcast
+    await save_group(message.chat.id, message.chat.title or "")
+
     user_id = message.from_user.id
     raw_text = message.text or message.caption or ""
     if not raw_text:
@@ -326,11 +500,11 @@ async def group_handler(client, message):
                 pass
         return
 
-    # --- B. MOVIE SEARCH ---
+    # --- B. MOVIE SEARCH (with live auto-clean of deleted channel posts) ---
     if len(query) < 3:
         return
 
-    results, clean_query, is_valid_query = await smart_search_movies(query)
+    results, clean_query, is_valid_query = await smart_search_movies(query, client=client)
     if not is_valid_query:
         return
 
@@ -356,7 +530,7 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # If No Results Found -> Show "Request To Admin" Button
+    # If No Results Found -> Upgraded "Notify Me When Uploaded" + "Talk To Admin" Buttons
     if not results:
         req_doc = await requests_col.insert_one({
             "chat_id": message.chat.id,
@@ -368,7 +542,8 @@ async def group_handler(client, message):
         })
         req_id = str(req_doc.inserted_id)
         no_res_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="🎯 𝗥𝗲𝗾𝘂𝗲𝘀𝘁 𝗧𝗼 𝗔𝗱𝗺𝗶𝗻 🎯", callback_data=f"req_admin:{req_id}")]
+            [InlineKeyboardButton(text="🔔 𝗡𝗼𝘁𝗶𝗳𝘆 𝗠𝗲 𝗪𝗵𝗲𝗻 𝗨𝗽𝗹𝗼𝗮𝗱𝗲𝗱", callback_data=f"req_admin:{req_id}")],
+            [InlineKeyboardButton(text="💬 𝗧𝗮𝗹𝗸 𝗧𝗼 𝗔𝗱𝗺𝗶𝗻", url=ADMIN_CONTACT_URL)]
         ])
         sent = await message.reply_text(
             "⚠️ **No Results Found!**",
@@ -459,8 +634,8 @@ async def callback_handler(client, callback_query):
         if not doc:
             return await callback_query.answer("⚠️ Request record nahi mila.", show_alert=True)
 
-        # Auto-find the newly uploaded movie from DB so we attach the direct button!
-        matched_movies, _, _ = await smart_search_movies(doc["movie"])
+        # Auto-find the newly uploaded (and live) movie from DB so we attach the direct button!
+        matched_movies, _, _ = await smart_search_movies(doc["movie"], client=client)
 
         if not matched_movies:
             return await callback_query.answer(
