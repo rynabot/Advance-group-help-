@@ -559,7 +559,7 @@ async def group_handler(client, message):
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
         buttons = [
-            [InlineKeyboardButton(text="📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿", url=item["url"])]
+            [InlineKeyboardButton(text="​⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"])]
         ]
     else:
         lines = []
@@ -567,7 +567,7 @@ async def group_handler(client, message):
         for idx, item in enumerate(results, start=1):
             lines.append(f"**{idx}.** 🎬 **{item['title']}**")
             buttons.append([
-                InlineKeyboardButton(text=f"📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿 ({idx})", url=item["url"])
+                InlineKeyboardButton(text=f"​⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"])
             ])
         result_text = "\n".join(lines)
 
@@ -652,7 +652,7 @@ async def callback_handler(client, callback_query):
 
         top_movie = matched_movies[0]
         notify_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="📥 𝗗𝗼𝘄𝗻𝗹𝗼𝗮𝗱 / 𝗪𝗮𝘁𝗰𝗵 🍿", url=top_movie["url"])]
+            [InlineKeyboardButton(text="​⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"])]
         ])
 
         await client.send_message(
