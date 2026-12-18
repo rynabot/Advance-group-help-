@@ -25,11 +25,16 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "movies4u_backup").lstrip("@")
 CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 
-# Admin Contact Bot / Username
+# Links & Welcome Photo
 ADMIN_CONTACT_USERNAME = "admnsprt_bot"
 ADMIN_CONTACT_URL = f"https://t.me/{ADMIN_CONTACT_USERNAME}"
+MOVIE_GROUP_URL = "https://t.me/movies4u_backup"
+START_PHOTO_URL = "https://graph.org/file/ecec4922824cad7ffc232-4a7e8821133c847f5f.jpg"
 
 app = Client("group_search_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+
+# Cache for bot username (for Add Me To Your Group button)
+BOT_USERNAME = None
 
 # MongoDB Setup
 mongo = AsyncIOMotorClient(MONGO_URI)
@@ -80,6 +85,14 @@ def extract_title_from_post(text: str) -> str:
 
     title = re.sub(r'[\|\:\-]+$', '', title).strip()
     return title[:80] if len(title) >= 2 else ""
+
+
+async def get_bot_username(client) -> str:
+    global BOT_USERNAME
+    if not BOT_USERNAME:
+        me = await client.get_me()
+        BOT_USERNAME = me.username
+    return BOT_USERNAME
 
 
 async def get_fsub_channel():
@@ -144,7 +157,6 @@ async def filter_and_clean_alive_movies(client, candidates: list):
         if not isinstance(msgs, list):
             msgs = [msgs]
     except Exception:
-        # Agar temporary API error ho toh valid results hide na karein
         return candidates
 
     alive_ids = set()
@@ -232,7 +244,7 @@ async def schedule_auto_delete(messages: list, delay: int = AUTO_DELETE_SECONDS)
 
 
 # ==========================================
-# 1. PRIVATE HANDLER: ADMIN PANEL + USER WELCOME CARD
+# 1. PRIVATE HANDLER: ADMIN PANEL + USER WELCOME PHOTO & PM REPLY
 # ==========================================
 @app.on_message(filters.private)
 async def private_handler(client, message):
@@ -245,17 +257,42 @@ async def private_handler(client, message):
     # Save every user who interacts with bot in PM for broadcast
     await save_user(user.id, user.first_name or "")
 
-    # Non-Admin User: Friendly "Big Bro" Welcome Card on /start
+    # --- NON-ADMIN USERS ---
     if user.id != ADMIN_ID:
         if text.startswith("/start"):
-            contact_kb = InlineKeyboardMarkup([
+            bot_user = await get_bot_username(client)
+            add_group_url = f"https://t.me/{bot_user}?startgroup=true"
+            start_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(text="✦ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ✦", url=add_group_url)],
+                [InlineKeyboardButton(text="💬 𝗖𝗢𝗡𝗧𝗔𝗖𝗧 𝗔𝗗𝗠𝗜𝗡", url=ADMIN_CONTACT_URL)]
+            ])
+            caption = (
+                f"👋 ʜᴇʏ **{user.first_name}**!\n\n"
+                f"ɪ'ᴍ ʏᴏᴜʀ ᴍᴏᴠɪᴇ ᴀꜱꜱɪꜱᴛᴀɴᴛ.\n"
+                f"ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ᴀɴᴅ ꜱᴇᴇ ᴍʏ ᴍᴀɢɪᴄ! ✨\n\n"
+                f"ᴀɴʏ ɪꜱꜱᴜᴇ ᴏʀ ᴍᴏᴠɪᴇ ʀᴇQᴜᴇꜱᴛ? ᴄᴏɴᴛᴀᴄᴛ ᴀᴅᴍɪɴ ʙᴇʟᴏᴡ."
+            )
+            try:
+                await message.reply_photo(
+                    photo=START_PHOTO_URL,
+                    caption=caption,
+                    reply_markup=start_kb
+                )
+            except Exception:
+                await message.reply_text(
+                    caption,
+                    reply_markup=start_kb
+                )
+        else:
+            pm_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(text="🎬 𝗝𝗢𝗜𝗡 𝗠𝗢𝗩𝗜𝗘 𝗚𝗥𝗢𝗨𝗣", url=MOVIE_GROUP_URL)],
                 [InlineKeyboardButton(text="💬 𝗖𝗢𝗡𝗧𝗔𝗖𝗧 𝗔𝗗𝗠𝗜𝗡", url=ADMIN_CONTACT_URL)]
             ])
             await message.reply_text(
-                f"Hey **{user.first_name}**! 👋\n\n"
-                f"Movies don't work here in PM — just drop the movie name in our group and I'll hook you up fast! 🍿\n\n"
-                f"If you ever run into any issue with the channel, group, or a link, don't hesitate to reach out to the admin below. We've got your back, bro! 💪",
-                reply_markup=contact_kb
+                "🍿 ᴍᴏᴠɪᴇꜱ ʏᴀʜᴀɴ ᴘᴍ ᴍᴇ ɴᴀʜɪ ᴍɪʟᴛɪ.\n\n"
+                "ᴘʟᴇᴀꜱᴇ ʜᴀᴍᴀʀᴀ ᴍᴏᴠɪᴇ ɢʀᴏᴜᴘ ᴊᴏɪɴ ᴋᴀʀᴇɪɴ ᴀᴜʀ ᴡᴀʜᴀɴ ᴍᴏᴠɪᴇ ᴋᴀ ɴᴀᴀᴍ ʟɪᴋʜᴇɪɴ!\n"
+                "ᴀɴʏ ɪꜱꜱᴜᴇ ᴏʀ ʀᴇQᴜᴇꜱᴛ? ᴄᴏɴᴛᴀᴄᴛ ᴀᴅᴍɪɴ.",
+                reply_markup=pm_kb
             )
         return
 
@@ -433,7 +470,7 @@ async def private_handler(client, message):
 
 
 # ==========================================
-# 2. AUTO-INDEX NEW CHANNEL POSTS
+# 2. AUTO-INDEX ONLY FROM YOUR OFFICIAL CHANNEL
 # ==========================================
 @app.on_message(filters.chat(CHANNEL_ID))
 async def auto_index_channel_post(client, message):
@@ -447,6 +484,15 @@ async def auto_index_channel_post(client, message):
         {"$set": {"title": title, "norm_title": normalize_text(title), "url": post_url}},
         upsert=True
     )
+
+
+# Block indexing & auto-leave if someone adds bot to an unauthorized channel
+@app.on_message(filters.channel & ~filters.chat(CHANNEL_ID))
+async def unauthorized_channel_guard(client, message):
+    try:
+        await client.leave_chat(message.chat.id)
+    except Exception:
+        pass
 
 
 # ==========================================
@@ -559,7 +605,7 @@ async def group_handler(client, message):
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
         buttons = [
-            [InlineKeyboardButton(text="​⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"])]
+            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"])]
         ]
     else:
         lines = []
@@ -567,7 +613,7 @@ async def group_handler(client, message):
         for idx, item in enumerate(results, start=1):
             lines.append(f"**{idx}.** 🎬 **{item['title']}**")
             buttons.append([
-                InlineKeyboardButton(text=f"​⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"])
+                InlineKeyboardButton(text=f"⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"])
             ])
         result_text = "\n".join(lines)
 
@@ -652,7 +698,7 @@ async def callback_handler(client, callback_query):
 
         top_movie = matched_movies[0]
         notify_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="​⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"])]
+            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"])]
         ])
 
         await client.send_message(
