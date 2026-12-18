@@ -28,7 +28,7 @@ CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 # Links & Welcome Photo
 ADMIN_CONTACT_USERNAME = "admnsprt_bot"
 ADMIN_CONTACT_URL = f"https://t.me/{ADMIN_CONTACT_USERNAME}"
-MOVIE_GROUP_URL = "https://t.me/movies4u_backup"
+MOVIE_GROUP_URL = "https://t.me/movies_4uz"
 START_PHOTO_URL = "https://graph.org/file/ecec4922824cad7ffc232-4a7e8821133c847f5f.jpg"
 
 app = Client("group_search_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
