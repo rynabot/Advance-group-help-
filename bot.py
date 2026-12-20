@@ -296,6 +296,57 @@ async def private_handler(client, message):
             )
         return
 
+    # --- REPLY TO REQUEST NOTIFICATION WITH CORRECT MOVIE NAME ---
+    if message.reply_to_message and text and not text.startswith("/"):
+        replied_text = message.reply_to_message.text or ""
+        if "New Movie Request!" in replied_text:
+            req_doc = None
+            movie_match = re.search(r"Movie:\s*`?(.+?)`?\n", replied_text)
+            if movie_match:
+                req_movie = movie_match.group(1).strip()
+                req_doc = await requests_col.find_one(
+                    {"movie": req_movie, "status": "sent"},
+                    sort=[("_id", -1)]
+                )
+            if not req_doc:
+                req_doc = await requests_col.find_one(
+                    {"status": "sent"},
+                    sort=[("_id", -1)]
+                )
+
+            if not req_doc:
+                return await message.reply_text("⚠️ Is request ka record DB me nahi mila.")
+
+            matched_movies, _, _ = await smart_search_movies(text, client=client)
+            if not matched_movies:
+                return await message.reply_text(
+                    f"⚠️ `{text}` abhi channel/DB me nahi mili! Sahi naam check karein ya pehle `/index` chalayein."
+                )
+
+            if req_doc.get("bot_msg_id"):
+                try:
+                    await client.delete_messages(req_doc["chat_id"], req_doc["bot_msg_id"])
+                except Exception:
+                    pass
+
+            top_movie = matched_movies[0]
+            notify_kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"], style="primary")]
+            ])
+            await client.send_message(
+                req_doc["chat_id"],
+                f"🎉 **Uploaded for [{req_doc['user_name']}](tg://user?id={req_doc['user_id']})!**\n🎬 **{top_movie['title']}**",
+                reply_markup=notify_kb
+            )
+            await requests_col.update_one({"_id": req_doc["_id"]}, {"$set": {"status": "done"}})
+            try:
+                await message.reply_to_message.edit_text(
+                    f"✅ **Direct Link Sent in Group!**\n🎬 **Movie:** `{top_movie['title']}`"
+                )
+            except Exception:
+                pass
+            return await message.reply_text(f"✅ Group me `{top_movie['title']}` ka link bhej diya gaya!")
+
     # --- ADMIN CONTROL PANEL ---
     if text == "/start":
         total_movies = await movies_col.count_documents({})
@@ -486,6 +537,21 @@ async def auto_index_channel_post(client, message):
     )
 
 
+# Auto-update DB if a channel post is edited
+@app.on_edited_message(filters.chat(CHANNEL_ID))
+async def auto_index_edited_channel_post(client, message):
+    content = message.caption or message.text or ""
+    title = extract_title_from_post(content)
+    if not title:
+        return
+    post_url = f"https://t.me/{CHANNEL_USERNAME}/{message.id}"
+    await movies_col.update_one(
+        {"msg_id": message.id},
+        {"$set": {"title": title, "norm_title": normalize_text(title), "url": post_url}},
+        upsert=True
+    )
+
+
 # Block indexing & auto-leave if someone adds bot to an unauthorized channel
 @app.on_message(filters.channel & ~filters.chat(CHANNEL_ID))
 async def unauthorized_channel_guard(client, message):
@@ -576,7 +642,7 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # If No Results Found -> Upgraded "Notify Me When Uploaded" + "Talk To Admin" Buttons
+    # If No Results Found -> Clean Single "Notify When Available" Button
     if not results:
         req_doc = await requests_col.insert_one({
             "chat_id": message.chat.id,
@@ -588,11 +654,12 @@ async def group_handler(client, message):
         })
         req_id = str(req_doc.inserted_id)
         no_res_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="🔔 𝗡𝗼𝘁𝗶𝗳𝘆 𝗠𝗲 𝗪𝗵𝗲𝗻 𝗨𝗽𝗹𝗼𝗮𝗱𝗲𝗱", callback_data=f"req_admin:{req_id}")],
-            [InlineKeyboardButton(text="💬 𝗧𝗮𝗹𝗸 𝗧𝗼 𝗔𝗱𝗺𝗶𝗻", url=ADMIN_CONTACT_URL)]
+            [InlineKeyboardButton(text="🔔 𝗡𝗼𝘁𝗶𝗳𝘆 𝗪𝗵𝗲𝗻 𝗔𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲", callback_data=f"req_admin:{req_id}")]
         ])
         sent = await message.reply_text(
-            "⚠️ **No Results Found!**",
+            "⚠️ **No Results Found!**\n\n"
+            "Ye movie abhi channel par available nahi hai.\n"
+            "Neeche **Notify When Available** button dabayein — upload hote hi aapko yahin direct link mil jayega! ✨",
             reply_markup=no_res_kb
         )
         await requests_col.update_one({"_id": req_doc.inserted_id}, {"$set": {"bot_msg_id": sent.id}})
@@ -600,12 +667,12 @@ async def group_handler(client, message):
             asyncio.create_task(schedule_auto_delete([sent, message]))
         return
 
-    # Clean Button Results
+    # Clean Button Results (Blue/Primary Go to File Buttons)
     if len(results) == 1:
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
         buttons = [
-            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"])]
+            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"], style="primary")]
         ]
     else:
         lines = []
@@ -613,7 +680,7 @@ async def group_handler(client, message):
         for idx, item in enumerate(results, start=1):
             lines.append(f"**{idx}.** 🎬 **{item['title']}**")
             buttons.append([
-                InlineKeyboardButton(text=f"⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"])
+                InlineKeyboardButton(text=f"⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"], style="primary")
             ])
         result_text = "\n".join(lines)
 
@@ -698,7 +765,7 @@ async def callback_handler(client, callback_query):
 
         top_movie = matched_movies[0]
         notify_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"])]
+            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"], style="primary")]
         ])
 
         await client.send_message(
@@ -706,6 +773,8 @@ async def callback_handler(client, callback_query):
             f"🎉 **Uploaded for [{doc['user_name']}](tg://user?id={doc['user_id']})!**\n🎬 **{top_movie['title']}**",
             reply_markup=notify_kb
         )
+
+        await requests_col.update_one({"_id": ObjectId(req_id)}, {"$set": {"status": "done"}})
 
         await callback_query.message.edit_text(
             f"✅ **Direct Link Sent in Group!**\n🎬 **Movie:** `{top_movie['title']}`"
