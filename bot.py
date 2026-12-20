@@ -331,7 +331,7 @@ async def private_handler(client, message):
 
             top_movie = matched_movies[0]
             notify_kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"], style="primary")]
+                [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"])]
             ])
             await client.send_message(
                 req_doc["chat_id"],
@@ -642,7 +642,7 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # If No Results Found -> Clean Single "Notify When Available" Button
+    # If No Results Found -> Clean Single "Notify When Available" Button (Small-Caps Style)
     if not results:
         req_doc = await requests_col.insert_one({
             "chat_id": message.chat.id,
@@ -654,12 +654,12 @@ async def group_handler(client, message):
         })
         req_id = str(req_doc.inserted_id)
         no_res_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="🔔 𝗡𝗼𝘁𝗶𝗳𝘆 𝗪𝗵𝗲𝗻 𝗔𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲", callback_data=f"req_admin:{req_id}")]
+            [InlineKeyboardButton(text="🔔 ɴᴏᴛɪꜰʏ ᴡʜᴇɴ ᴀᴠᴀɪʟᴀʙʟᴇ", callback_data=f"req_admin:{req_id}")]
         ])
         sent = await message.reply_text(
-            "⚠️ **No Results Found!**\n\n"
-            "Ye movie abhi channel par available nahi hai.\n"
-            "Neeche **Notify When Available** button dabayein — upload hote hi aapko yahin direct link mil jayega! ✨",
+            "⚠️ **ɴᴏ ʀᴇꜱᴜʟᴛꜱ ꜰᴏᴜɴᴅ!**\n\n"
+            "ᴛʜɪꜱ ᴍᴏᴠɪᴇ ɪꜱɴ'ᴛ ᴀᴠᴀɪʟᴀʙʟᴇ ʏᴇᴛ.\n"
+            "ᴛᴀᴘ ʙᴇʟᴏᴡ ᴛᴏ ꜱᴇɴᴅ ᴀɴ ᴜᴘʟᴏᴀᴅ ʀᴇǫᴜᴇꜱᴛ — ᴡᴇ'ʟʟ ɴᴏᴛɪꜰʏ ʏᴏᴜ ʜᴇʀᴇ ᴡɪᴛʜ ᴛʜᴇ ʟɪɴᴋ! ✨",
             reply_markup=no_res_kb
         )
         await requests_col.update_one({"_id": req_doc.inserted_id}, {"$set": {"bot_msg_id": sent.id}})
@@ -667,12 +667,12 @@ async def group_handler(client, message):
             asyncio.create_task(schedule_auto_delete([sent, message]))
         return
 
-    # Clean Button Results (Blue/Primary Go to File Buttons)
+    # Clean Button Results
     if len(results) == 1:
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
         buttons = [
-            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"], style="primary")]
+            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"])]
         ]
     else:
         lines = []
@@ -680,7 +680,7 @@ async def group_handler(client, message):
         for idx, item in enumerate(results, start=1):
             lines.append(f"**{idx}.** 🎬 **{item['title']}**")
             buttons.append([
-                InlineKeyboardButton(text=f"⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"], style="primary")
+                InlineKeyboardButton(text=f"⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"])
             ])
         result_text = "\n".join(lines)
 
@@ -765,7 +765,7 @@ async def callback_handler(client, callback_query):
 
         top_movie = matched_movies[0]
         notify_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"], style="primary")]
+            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=top_movie["url"])]
         ])
 
         await client.send_message(
