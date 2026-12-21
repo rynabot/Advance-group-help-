@@ -5,7 +5,7 @@ from difflib import SequenceMatcher
 from aiohttp import web
 from motor.motor_asyncio import AsyncIOMotorClient
 from pyrogram import Client, filters
-from pyrogram.enums import ChatMemberStatus
+from pyrogram.enums import ChatMemberStatus, ParseMode
 from pyrogram.errors import (
     UserNotParticipant,
     ChatAdminRequired,
@@ -642,7 +642,7 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # If No Results Found -> Clean Single "Notify When Available" Button (Small-Caps Style)
+    # If No Results Found -> Clean Single "Notify When Available" Button (Bold Heading + Blockquote)
     if not results:
         req_doc = await requests_col.insert_one({
             "chat_id": message.chat.id,
@@ -657,10 +657,12 @@ async def group_handler(client, message):
             [InlineKeyboardButton(text="🔔 ɴᴏᴛɪꜰʏ ᴡʜᴇɴ ᴀᴠᴀɪʟᴀʙʟᴇ", callback_data=f"req_admin:{req_id}")]
         ])
         sent = await message.reply_text(
-            "⚠️ **ɴᴏ ʀᴇꜱᴜʟᴛꜱ ꜰᴏᴜɴᴅ!**\n\n"
-            "ᴛʜɪꜱ ᴍᴏᴠɪᴇ ɪꜱɴ'ᴛ ᴀᴠᴀɪʟᴀʙʟᴇ ʏᴇᴛ.\n"
-            "ᴛᴀᴘ ʙᴇʟᴏᴡ ᴛᴏ ꜱᴇɴᴅ ᴀɴ ᴜᴘʟᴏᴀᴅ ʀᴇǫᴜᴇꜱᴛ — ᴡᴇ'ʟʟ ɴᴏᴛɪꜰʏ ʏᴏᴜ ʜᴇʀᴇ ᴡɪᴛʜ ᴛʜᴇ ʟɪɴᴋ! ✨",
-            reply_markup=no_res_kb
+            "⚠️ <b>𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦 𝗙𝗢𝗨𝗡𝗗!</b>\n\n"
+            "<blockquote><b>ᴛʜɪꜱ ᴍᴏᴠɪᴇ ɪꜱɴ'ᴛ ᴀᴠᴀɪʟᴀʙʟᴇ ʀɪɢʜᴛ ɴᴏᴡ.\n"
+            "ᴡᴇ'ʟʟ ᴜᴘʟᴏᴀᴅ ɪᴛ ᴀꜱ ꜱᴏᴏɴ ᴀꜱ ᴘᴏꜱꜱɪʙʟᴇ ⚡️\n"
+            "ᴛᴀᴘ ʙᴇʟᴏᴡ 📥 ᴛᴏ ꜱᴇɴᴅ ᴀɴ ᴜᴘʟᴏᴀᴅ ʀᴇǫᴜᴇꜱᴛ.</b></blockquote>",
+            reply_markup=no_res_kb,
+            parse_mode=ParseMode.HTML
         )
         await requests_col.update_one({"_id": req_doc.inserted_id}, {"$set": {"bot_msg_id": sent.id}})
         if await is_autodelete_enabled():
