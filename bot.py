@@ -669,7 +669,7 @@ async def group_handler(client, message):
         if existing_req:
             if existing_req.get("status") in ("sent", "processing"):
                 sent = await message.reply_text(
-                    f"✅ **Request Already Sent!**\n🎬 **Movie:** `{existing_req['movie']}`\n⏳ Upload hone par aapko direct link mil jayega."
+                    f"✅ **Request Already Sent!**\n🎬 **Movie:** `{existing_req['movie']}`\n⏳ **ʏᴏᴜ'ʟʟ ɢᴇᴛ ᴛʜᴇ ᴅɪʀᴇᴄᴛ ʟɪɴᴋ ʜᴇʀᴇ ᴏɴᴄᴇ ɪᴛ'ꜱ ᴜᴘʟᴏᴀᴅᴇᴅ.**"
                 )
                 if await is_autodelete_enabled():
                     asyncio.create_task(schedule_auto_delete([sent, message]))
@@ -694,9 +694,8 @@ async def group_handler(client, message):
         ])
         sent = await message.reply_text(
             "🔎 <b>𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦 𝗙𝗢𝗨𝗡𝗗!</b>\n\n"
-            "<blockquote><b>ᴛʜɪꜱ ᴍᴏᴠɪᴇ ɪꜱɴ'ᴛ ᴀᴠᴀɪʟᴀʙʟᴇ ʀɪɢʜᴛ ɴᴏᴡ.\n"
-            "ᴡᴇ'ʟʟ ᴜᴘʟᴏᴀᴅ ɪᴛ ᴀꜱ ꜱᴏᴏɴ ᴀꜱ ᴘᴏꜱꜱɪʙʟᴇ ⚡️\n"
-            "ᴛᴀᴘ ʙᴇʟᴏᴡ 👇 ᴛᴏ ꜱᴇɴᴅ ᴀɴ ᴜᴘʟᴏᴀᴅ ʀᴇǫᴜᴇꜱᴛ.</b></blockquote>",
+            "<blockquote><b>ᴡᴀɴᴛ ᴛʜɪꜱ ᴍᴏᴠɪᴇ? ᴛᴀᴘ ʙᴇʟᴏᴡ 👇 ᴛᴏ ʀᴇǫᴜᴇꜱᴛ ɪᴛ.\n"
+            "ᴡᴇ'ʟʟ ᴜᴘʟᴏᴀᴅ ɪᴛ ᴀꜱ ꜱᴏᴏɴ ᴀꜱ ᴘᴏꜱꜱɪʙʟᴇ ⚡️</b></blockquote>",
             reply_markup=no_res_kb,
             parse_mode=ParseMode.HTML
         )
@@ -776,7 +775,7 @@ async def callback_handler(client, callback_query):
             reply_markup=admin_kb
         )
         await callback_query.message.edit_text(
-            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{updated_doc['movie']}`\n⏳ Upload hone par aapko direct link mil jayega."
+            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{updated_doc['movie']}`\n⏳ **ʏᴏᴜ'ʟʟ ɢᴇᴛ ᴛʜᴇ ᴅɪʀᴇᴄᴛ ʟɪɴᴋ ʜᴇʀᴇ ᴏɴᴄᴇ ɪᴛ'ꜱ ᴜᴘʟᴏᴀᴅᴇᴅ.**"
         )
         return await callback_query.answer("✅ Request Admin ko bhej di gayi!", show_alert=False)
 
