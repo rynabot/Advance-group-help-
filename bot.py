@@ -654,13 +654,13 @@ async def group_handler(client, message):
         })
         req_id = str(req_doc.inserted_id)
         no_res_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(text="🔔 ɴᴏᴛɪꜰʏ ᴡʜᴇɴ ᴀᴠᴀɪʟᴀʙʟᴇ", callback_data=f"req_admin:{req_id}")]
+            [InlineKeyboardButton(text="ɴᴏᴛɪꜰʏ 🔔 ᴡʜᴇɴ ᴀᴠᴀɪʟᴀʙʟᴇ", callback_data=f"req_admin:{req_id}")]
         ])
         sent = await message.reply_text(
-            "⚠️ <b>𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦 𝗙𝗢𝗨𝗡𝗗!</b>\n\n"
+            "🔎 <b>𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦 𝗙𝗢𝗨𝗡𝗗!</b>\n\n"
             "<blockquote><b>ᴛʜɪꜱ ᴍᴏᴠɪᴇ ɪꜱɴ'ᴛ ᴀᴠᴀɪʟᴀʙʟᴇ ʀɪɢʜᴛ ɴᴏᴡ.\n"
             "ᴡᴇ'ʟʟ ᴜᴘʟᴏᴀᴅ ɪᴛ ᴀꜱ ꜱᴏᴏɴ ᴀꜱ ᴘᴏꜱꜱɪʙʟᴇ ⚡️\n"
-            "ᴛᴀᴘ ʙᴇʟᴏᴡ 📥 ᴛᴏ ꜱᴇɴᴅ ᴀɴ ᴜᴘʟᴏᴀᴅ ʀᴇǫᴜᴇꜱᴛ.</b></blockquote>",
+            "ᴛᴀᴘ ʙᴇʟᴏᴡ 👇 ᴛᴏ ꜱᴇɴᴅ ᴀɴ ᴜᴘʟᴏᴀᴅ ʀᴇǫᴜᴇꜱᴛ.</b></blockquote>",
             reply_markup=no_res_kb,
             parse_mode=ParseMode.HTML
         )
