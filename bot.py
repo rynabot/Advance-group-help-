@@ -706,11 +706,12 @@ async def group_handler(client, message):
         return
 
     # Clean Button Results
+    # Clean Button Results
     if len(results) == 1:
         item = results[0]
         result_text = f"🎬 **{item['title']}**"
         buttons = [
-            [InlineKeyboardButton(text="⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ →", url=item["url"])]
+            [InlineKeyboardButton(text="📂→⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟", url=item["url"])]
         ]
     else:
         lines = []
@@ -718,7 +719,7 @@ async def group_handler(client, message):
         for idx, item in enumerate(results, start=1):
             lines.append(f"**{idx}.** 🎬 **{item['title']}**")
             buttons.append([
-                InlineKeyboardButton(text=f"⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟ → ({idx})", url=item["url"])
+                InlineKeyboardButton(text=f"{idx}• 📂→⌜ ɢᴏ ᴛᴏ ꜰɪʟᴇ ⌟", url=item["url"])
             ])
         result_text = "\n".join(lines)
 
