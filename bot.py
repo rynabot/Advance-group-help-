@@ -200,7 +200,10 @@ async def smart_search_movies(raw_query: str, client=None):
         if exact_matches:
             return exact_matches, clean_query, True
 
-    # 2. Fuzzy Spelling-Tolerant Fallback
+    # 2. Fuzzy Spelling-Tolerant Fallback (with strict sequel/year number check)
+    q_numbers = set(re.findall(r'\d+', norm_q))
+    q_alpha_words = [w for w in q_words if not w.isdigit()]
+
     all_docs = await movies_col.find({}, {"title": 1, "norm_title": 1, "url": 1, "msg_id": 1}).sort("msg_id", -1).limit(1500).to_list(length=1500)
     scored = []
     compact_q = norm_q.replace(" ", "")
@@ -209,22 +212,30 @@ async def smart_search_movies(raw_query: str, client=None):
         nt = doc.get("norm_title") or normalize_text(doc.get("title", ""))
         if not nt:
             continue
-        compact_t = nt.replace(" ", "")
 
+        # Strict number matching: if user typed a sequel/year number (e.g., "Jailer 2"),
+        # the title MUST contain every number the user typed.
+        if q_numbers:
+            t_numbers = set(re.findall(r'\d+', nt))
+            if not q_numbers.issubset(t_numbers):
+                continue
+
+        compact_t = nt.replace(" ", "")
         if compact_q in compact_t and len(compact_q) >= 3:
             scored.append((0.92, doc))
             continue
 
         full_ratio = SequenceMatcher(None, norm_q, nt).ratio()
         t_words = nt.split()
+        words_to_score = q_alpha_words if q_alpha_words else q_words
         word_scores = []
-        for qw in q_words:
+        for qw in words_to_score:
             best_w = max((SequenceMatcher(None, qw, tw).ratio() for tw in t_words), default=0.0)
             word_scores.append(best_w)
         avg_word_ratio = sum(word_scores) / len(word_scores) if word_scores else 0.0
 
         best_score = max(full_ratio, avg_word_ratio)
-        if best_score >= 0.72:
+        if best_score >= 0.75:
             scored.append((best_score, doc))
 
     scored.sort(key=lambda x: (-x[0], -x[1].get("msg_id", 0)))
@@ -304,21 +315,24 @@ async def private_handler(client, message):
             movie_match = re.search(r"Movie:\s*`?(.+?)`?\n", replied_text)
             if movie_match:
                 req_movie = movie_match.group(1).strip()
-                req_doc = await requests_col.find_one(
+                req_doc = await requests_col.find_one_and_update(
                     {"movie": req_movie, "status": "sent"},
+                    {"$set": {"status": "processing"}},
                     sort=[("_id", -1)]
                 )
             if not req_doc:
-                req_doc = await requests_col.find_one(
+                req_doc = await requests_col.find_one_and_update(
                     {"status": "sent"},
+                    {"$set": {"status": "processing"}},
                     sort=[("_id", -1)]
                 )
 
             if not req_doc:
-                return await message.reply_text("⚠️ Is request ka record DB me nahi mila.")
+                return await message.reply_text("⚠️ Is request ka pending/sent record DB me nahi mila (ya pehle hi bheja ja chuka hai).")
 
             matched_movies, _, _ = await smart_search_movies(text, client=client)
             if not matched_movies:
+                await requests_col.update_one({"_id": req_doc["_id"]}, {"$set": {"status": "sent"}})
                 return await message.reply_text(
                     f"⚠️ `{text}` abhi channel/DB me nahi mili! Sahi naam check karein ya pehle `/index` chalayein."
                 )
@@ -642,17 +656,39 @@ async def group_handler(client, message):
         except Exception:
             pass
 
-    # If No Results Found -> Clean Single "Notify When Available" Button (Bold Heading + Blockquote)
+    # If No Results Found -> Duplicate-Safe Request + Clean "Notify When Available" Button
     if not results:
-        req_doc = await requests_col.insert_one({
+        norm_movie = normalize_text(clean_query[:60])
+        existing_req = await requests_col.find_one({
             "chat_id": message.chat.id,
             "user_id": user_id,
-            "user_name": message.from_user.first_name,
-            "movie": clean_query[:60],
-            "status": "pending",
-            "bot_msg_id": None
+            "norm_movie": norm_movie,
+            "status": {"$in": ["pending", "sent", "processing"]}
         })
-        req_id = str(req_doc.inserted_id)
+
+        if existing_req:
+            if existing_req.get("status") in ("sent", "processing"):
+                sent = await message.reply_text(
+                    f"✅ **Request Already Sent!**\n🎬 **Movie:** `{existing_req['movie']}`\n⏳ Upload hone par aapko direct link mil jayega."
+                )
+                if await is_autodelete_enabled():
+                    asyncio.create_task(schedule_auto_delete([sent, message]))
+                return
+            req_id = str(existing_req["_id"])
+            req_oid = existing_req["_id"]
+        else:
+            req_doc = await requests_col.insert_one({
+                "chat_id": message.chat.id,
+                "user_id": user_id,
+                "user_name": message.from_user.first_name,
+                "movie": clean_query[:60],
+                "norm_movie": norm_movie,
+                "status": "pending",
+                "bot_msg_id": None
+            })
+            req_id = str(req_doc.inserted_id)
+            req_oid = req_doc.inserted_id
+
         no_res_kb = InlineKeyboardMarkup([
             [InlineKeyboardButton(text="ɴᴏᴛɪꜰʏ 🔔 ᴡʜᴇɴ ᴀᴠᴀɪʟᴀʙʟᴇ", callback_data=f"req_admin:{req_id}")]
         ])
@@ -664,7 +700,7 @@ async def group_handler(client, message):
             reply_markup=no_res_kb,
             parse_mode=ParseMode.HTML
         )
-        await requests_col.update_one({"_id": req_doc.inserted_id}, {"$set": {"bot_msg_id": sent.id}})
+        await requests_col.update_one({"_id": req_oid}, {"$set": {"bot_msg_id": sent.id}})
         if await is_autodelete_enabled():
             asyncio.create_task(schedule_auto_delete([sent, message]))
         return
@@ -696,7 +732,7 @@ async def group_handler(client, message):
 
 
 # ==========================================
-# 5. CALLBACKS: REQUEST TO ADMIN & DIRECT BUTTON NOTIFY
+# 5. CALLBACKS: ATOMIC REQUEST TO ADMIN & DIRECT BUTTON NOTIFY
 # ==========================================
 @app.on_callback_query()
 async def callback_handler(client, callback_query):
@@ -706,20 +742,26 @@ async def callback_handler(client, callback_query):
     if data.startswith("req_admin:"):
         req_id = data.split(":", 1)[1]
         try:
-            doc = await requests_col.find_one({"_id": ObjectId(req_id)})
+            oid = ObjectId(req_id)
         except Exception:
-            doc = None
+            return await callback_query.answer("⚠️ Ye request expire ho gayi hai.", show_alert=True)
 
+        doc = await requests_col.find_one({"_id": oid})
         if not doc:
             return await callback_query.answer("⚠️ Ye request expire ho gayi hai.", show_alert=True)
 
         if callback_query.from_user.id != doc["user_id"] and callback_query.from_user.id != ADMIN_ID:
             return await callback_query.answer("⚠️ Sirf jisne movie search ki hai wahi request bhej sakta hai.", show_alert=True)
 
-        if doc.get("status") == "sent":
+        # Atomic lock: only ONE click can transition pending -> sent
+        updated_doc = await requests_col.find_one_and_update(
+            {"_id": oid, "status": "pending"},
+            {"$set": {"status": "sent"}}
+        )
+        if not updated_doc:
+            if doc.get("status") == "done":
+                return await callback_query.answer("✅ Ye movie pehle hi upload hokar bheji ja chuki hai!", show_alert=True)
             return await callback_query.answer("✅ Request pehle hi Admin ko bhej di gayi hai!", show_alert=True)
-
-        await requests_col.update_one({"_id": ObjectId(req_id)}, {"$set": {"status": "sent"}})
 
         admin_kb = InlineKeyboardMarkup([
             [InlineKeyboardButton(text="✅ Uploaded (Send Link to User)", callback_data=f"req_done:{req_id}")]
@@ -727,13 +769,13 @@ async def callback_handler(client, callback_query):
         await client.send_message(
             ADMIN_ID,
             f"📩 **New Movie Request!**\n\n"
-            f"🎬 **Movie:** `{doc['movie']}`\n"
-            f"👤 **User:** [{doc['user_name']}](tg://user?id={doc['user_id']})\n\n"
+            f"🎬 **Movie:** `{updated_doc['movie']}`\n"
+            f"👤 **User:** [{updated_doc['user_name']}](tg://user?id={updated_doc['user_id']})\n\n"
             f"Channel me upload karne ke baad neeche button dabayein:",
             reply_markup=admin_kb
         )
         await callback_query.message.edit_text(
-            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{doc['movie']}`\n⏳ Upload hone par aapko direct link mil jayega."
+            f"✅ **Request Sent to Admin!**\n🎬 **Movie:** `{updated_doc['movie']}`\n⏳ Upload hone par aapko direct link mil jayega."
         )
         return await callback_query.answer("✅ Request Admin ko bhej di gayi!", show_alert=False)
 
@@ -742,17 +784,29 @@ async def callback_handler(client, callback_query):
             return
         req_id = data.split(":", 1)[1]
         try:
-            doc = await requests_col.find_one({"_id": ObjectId(req_id)})
+            oid = ObjectId(req_id)
         except Exception:
-            doc = None
-
-        if not doc:
             return await callback_query.answer("⚠️ Request record nahi mila.", show_alert=True)
+
+        # Atomic lock: only ONE click can transition sent -> processing
+        doc = await requests_col.find_one_and_update(
+            {"_id": oid, "status": "sent"},
+            {"$set": {"status": "processing"}}
+        )
+        if not doc:
+            existing = await requests_col.find_one({"_id": oid})
+            if not existing:
+                return await callback_query.answer("⚠️ Request record nahi mila.", show_alert=True)
+            if existing.get("status") == "done":
+                return await callback_query.answer("✅ Ye link pehle hi group me bheja ja chuka hai!", show_alert=True)
+            return await callback_query.answer("⏳ Ye request abhi process ho rahi hai, please wait.", show_alert=True)
 
         # Auto-find the newly uploaded (and live) movie from DB so we attach the direct button!
         matched_movies, _, _ = await smart_search_movies(doc["movie"], client=client)
 
         if not matched_movies:
+            # Revert status back to 'sent' so admin can try again after uploading
+            await requests_col.update_one({"_id": oid}, {"$set": {"status": "sent"}})
             return await callback_query.answer(
                 "⚠️ Ye movie abhi channel/DB me nahi mili! Pehle channel me upload karein phir ye button dabayein.",
                 show_alert=True
@@ -776,7 +830,7 @@ async def callback_handler(client, callback_query):
             reply_markup=notify_kb
         )
 
-        await requests_col.update_one({"_id": ObjectId(req_id)}, {"$set": {"status": "done"}})
+        await requests_col.update_one({"_id": oid}, {"$set": {"status": "done"}})
 
         await callback_query.message.edit_text(
             f"✅ **Direct Link Sent in Group!**\n🎬 **Movie:** `{top_movie['title']}`"
