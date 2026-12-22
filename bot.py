@@ -694,7 +694,8 @@ async def group_handler(client, message):
         ])
         sent = await message.reply_text(
             "🔎 <b>𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦 𝗙𝗢𝗨𝗡𝗗!</b>\n\n"
-            "<blockquote><b>ᴡᴀɴᴛ ᴛʜɪꜱ ᴍᴏᴠɪᴇ? ᴛᴀᴘ ʙᴇʟᴏᴡ 👇 ᴛᴏ ʀᴇǫᴜᴇꜱᴛ ɪᴛ.\n"
+            "<blockquote><b>ᴡᴀɴᴛ ᴛʜɪꜱ ᴍᴏᴠɪᴇ?\n"
+            "ᴛᴀᴘ ʙᴇʟᴏᴡ 👇 ᴛᴏ ʀᴇǫᴜᴇꜱᴛ ɪᴛ.\n"
             "ᴡᴇ'ʟʟ ᴜᴘʟᴏᴀᴅ ɪᴛ ᴀꜱ ꜱᴏᴏɴ ᴀꜱ ᴘᴏꜱꜱɪʙʟᴇ ⚡️</b></blockquote>",
             reply_markup=no_res_kb,
             parse_mode=ParseMode.HTML
